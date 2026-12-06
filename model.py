@@ -9,7 +9,6 @@ import numpy as np
 # Step 1 - build_vocab
 import numpy as np
 
-
 def build_vocab(tokens, max_rare=3):
     """
     Build a vocabulary from training tokens.
