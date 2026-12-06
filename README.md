@@ -12,6 +12,7 @@ python scaffold.py
 
 - [x] **1.** build_vocab
 - [x] **2.** context_windows
+- [x] **3.** trigram_predictors
 
 ---
 

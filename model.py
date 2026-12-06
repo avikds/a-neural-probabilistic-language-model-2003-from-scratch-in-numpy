@@ -127,3 +127,145 @@ def context_windows(ids, n):
 
     return X.astype(np.int64), Y.astype(np.int64)
 
+# Step 3 - trigram_predictors
+def trigram_predictors(train_ids, ids, V):
+    """
+    Compute the four base probability estimates used by the
+    interpolated trigram model.
+
+    The estimates are calculated for every target position t >= 2
+    in `ids`, using frequency counts from `train_ids`.
+
+    Args:
+        train_ids (np.ndarray): One-dimensional training sequence
+                                of integer word IDs.
+        ids (np.ndarray): One-dimensional sequence to evaluate.
+        V (int): Vocabulary size.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray]:
+            P: float64 array of shape (L - 2, 4), containing:
+                Column 0: Uniform probability.
+                Column 1: Unigram probability.
+                Column 2: Bigram probability.
+                Column 3: Trigram probability.
+
+            freq: int64 array of shape (L - 2,), containing the
+                  training frequency of each two-word context.
+    """
+
+    # Convert inputs into one-dimensional integer arrays.
+    train_ids = np.asarray(train_ids, dtype=np.int64)
+    ids = np.asarray(ids, dtype=np.int64)
+
+    if train_ids.ndim != 1 or ids.ndim != 1:
+        raise ValueError("train_ids and ids must be one-dimensional arrays.")
+
+    if not isinstance(V, (int, np.integer)) or isinstance(V, (bool, np.bool_)):
+        raise TypeError("V must be a positive integer.")
+
+    if V <= 0:
+        raise ValueError("V must be greater than zero.")
+
+    if len(train_ids) == 0:
+        raise ValueError("train_ids must not be empty.")
+
+    # Training sequence length and evaluation sequence length.
+    T = len(train_ids)
+    L = len(ids)
+
+    # Number of trigram prediction examples.
+    N = max(0, L - 2)
+
+    # Initialize output arrays.
+    P = np.zeros((N, 4), dtype=np.float64)
+    freq = np.zeros(N, dtype=np.int64)
+
+    # Uniform probability is the same for every target.
+    P[:, 0] = 1.0 / V
+
+    # ---------------------------------------------------------
+    # 1. Count unigram frequencies: c(w)
+    # ---------------------------------------------------------
+
+    unigram_counts = {}
+
+    for word in train_ids:
+        unigram_counts[word] = unigram_counts.get(word, 0) + 1
+
+    # ---------------------------------------------------------
+    # 2. Count bigram frequencies: c(j, i)
+    #    and context frequencies: c(j, .)
+    # ---------------------------------------------------------
+
+    bigram_counts = {}
+    bigram_context_counts = {}
+
+    for t in range(1, T):
+        j = train_ids[t - 1]
+        i = train_ids[t]
+
+        bigram_counts[(j, i)] = bigram_counts.get((j, i), 0) + 1
+
+        bigram_context_counts[j] = (
+            bigram_context_counts.get(j, 0) + 1
+        )
+
+    # ---------------------------------------------------------
+    # 3. Count trigram frequencies: c(k, j, i)
+    #    and context frequencies: c(k, j, .)
+    # ---------------------------------------------------------
+
+    trigram_counts = {}
+    trigram_context_counts = {}
+
+    for t in range(2, T):
+        k = train_ids[t - 2]
+        j = train_ids[t - 1]
+        i = train_ids[t]
+
+        trigram_counts[(k, j, i)] = (
+            trigram_counts.get((k, j, i), 0) + 1
+        )
+
+        trigram_context_counts[(k, j)] = (
+            trigram_context_counts.get((k, j), 0) + 1
+        )
+
+    # ---------------------------------------------------------
+    # 4. Calculate probability estimates for each target.
+    # ---------------------------------------------------------
+
+    for t in range(2, L):
+        # Previous two words and the current target.
+        k = ids[t - 2]
+        j = ids[t - 1]
+        w = ids[t]
+
+        row = t - 2
+
+        # Unigram probability: c(w) / T
+        P[row, 1] = unigram_counts.get(w, 0) / T
+
+        # Bigram probability: c(j, w) / c(j, .)
+        bigram_denominator = bigram_context_counts.get(j, 0)
+
+        if bigram_denominator > 0:
+            P[row, 2] = (
+                bigram_counts.get((j, w), 0) / bigram_denominator
+            )
+
+        # Trigram probability: c(k, j, w) / c(k, j, .)
+        trigram_denominator = trigram_context_counts.get((k, j), 0)
+
+        if trigram_denominator > 0:
+            P[row, 3] = (
+                trigram_counts.get((k, j, w), 0) / trigram_denominator
+            )
+
+        # Number of times the context pair (k, j) occurred
+        # in the training data with a following target word.
+        freq[row] = trigram_denominator
+
+    return P, freq
+
