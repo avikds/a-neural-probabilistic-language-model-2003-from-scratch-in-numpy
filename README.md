@@ -14,6 +14,7 @@ python scaffold.py
 - [x] **2.** context_windows
 - [x] **3.** trigram_predictors
 - [x] **4.** fit_interpolation
+- [x] **5.** init_nplm
 
 ---
 

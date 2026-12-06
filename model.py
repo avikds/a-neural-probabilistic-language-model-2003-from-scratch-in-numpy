@@ -494,3 +494,173 @@ def perplexity(probs):
     # Calculate perplexity.
     return float(np.exp(-np.mean(np.log(probs))))
 
+# Step 5 - init_nplm
+def init_nplm(V, n, m, h, direct=False, seed=0, dtype=np.float64):
+    """
+    Initialize the parameters of a Neural Probabilistic Language Model.
+
+    The model uses shared word embeddings, a tanh hidden layer,
+    a softmax output layer, and optional direct connections.
+
+    Args:
+        V (int): Vocabulary size.
+        n (int): Order of the language model.
+        m (int): Dimension of each word feature vector.
+        h (int): Number of hidden units.
+        direct (bool): Whether to include direct connections
+                       from concatenated features to the output.
+        seed (int): Random seed for reproducible initialization.
+        dtype: NumPy data type for all parameter arrays.
+
+    Returns:
+        dict: Dictionary containing the initialized parameters:
+            C: Word embedding matrix, shape (V, m).
+            H: Hidden layer weights, shape (h, (n-1)*m).
+            d: Hidden layer biases, shape (h,).
+            U: Hidden-to-output weights, shape (V, h).
+            b: Output layer biases, shape (V,).
+            W: Direct connection weights, shape (V, (n-1)*m),
+               included only when direct=True.
+    """
+
+    # Validate model dimensions.
+    if not all(isinstance(value, (int, np.integer)) and not isinstance(value, (bool, np.bool_))
+               for value in (V, n, m, h)):
+        raise TypeError("V, n, m, and h must be integers.")
+
+    if V <= 0 or n < 2 or m <= 0 or h < 0:
+        raise ValueError(
+            "V and m must be positive, n must be at least 2, and h cannot be negative."
+        )
+
+    # Width of the concatenated word features.
+    k = (n - 1) * m
+
+    # Initialize the random number generator.
+    rng = np.random.default_rng(seed)
+
+    # ---------------------------------------------------------
+    # 1. Word embedding matrix C
+    # ---------------------------------------------------------
+    # Shape: (V, m)
+    # Initialization range: [-0.1, 0.1]
+
+    C = rng.uniform(-1.0, 1.0, size=(V, m)) * 0.1
+
+    # ---------------------------------------------------------
+    # 2. Hidden layer weights H
+    # ---------------------------------------------------------
+    # Shape: (h, k)
+    # Initialization range: [-1/sqrt(k), 1/sqrt(k)]
+
+    H = (
+        rng.uniform(-1.0, 1.0, size=(h, k))
+        / np.sqrt(k)
+    )
+
+    # ---------------------------------------------------------
+    # 3. Hidden layer biases d
+    # ---------------------------------------------------------
+    # Shape: (h,)
+    # Initialized to zero.
+
+    d = np.zeros(h)
+
+    # ---------------------------------------------------------
+    # 4. Hidden-to-output weights U
+    # ---------------------------------------------------------
+    # Shape: (V, h)
+    # Initialization range: [-1/sqrt(h), 1/sqrt(h)]
+    # max(h, 1) ensures that initialization works when h = 0.
+
+    U = (
+        rng.uniform(-1.0, 1.0, size=(V, h))
+        / np.sqrt(max(h, 1))
+    )
+
+    # ---------------------------------------------------------
+    # 5. Output layer biases b
+    # ---------------------------------------------------------
+    # Shape: (V,)
+    # Initialized to zero.
+
+    b = np.zeros(V)
+
+    # Store the parameters in a dictionary.
+    # Convert every array to the requested data type.
+    params = {
+        "C": np.asarray(C, dtype=dtype),
+        "H": np.asarray(H, dtype=dtype),
+        "d": np.asarray(d, dtype=dtype),
+        "U": np.asarray(U, dtype=dtype),
+        "b": np.asarray(b, dtype=dtype),
+    }
+
+    # ---------------------------------------------------------
+    # 6. Optional direct connection weights W
+    # ---------------------------------------------------------
+    # Shape: (V, k)
+    # Initialization range: [-1/sqrt(k), 1/sqrt(k)]
+
+    if direct:
+        W = (
+            rng.uniform(-1.0, 1.0, size=(V, k))
+            / np.sqrt(k)
+        )
+
+        params["W"] = np.asarray(W, dtype=dtype)
+
+    return params
+
+
+def count_params(V, n, m, h, direct):
+    """
+    Calculate the total number of trainable parameters
+    in the Neural Probabilistic Language Model.
+
+    The parameter count includes:
+        - Word embedding matrix C.
+        - Hidden layer weights H and biases d.
+        - Output layer weights U and biases b.
+        - Optional direct connection weights W.
+
+    Args:
+        V (int): Vocabulary size.
+        n (int): Order of the language model.
+        m (int): Word embedding dimension.
+        h (int): Number of hidden units.
+        direct (bool): Whether direct connections are enabled.
+
+    Returns:
+        int: Total number of trainable parameters.
+    """
+
+    # Validate model dimensions.
+    if not all(isinstance(value, (int, np.integer)) and not isinstance(value, (bool, np.bool_))
+               for value in (V, n, m, h)):
+        raise TypeError("V, n, m, and h must be integers.")
+
+    if V <= 0 or n < 2 or m <= 0 or h < 0:
+        raise ValueError(
+            "V and m must be positive, n must be at least 2, and h cannot be negative."
+        )
+
+    # Total width of concatenated context features.
+    k = (n - 1) * m
+
+    # Parameters excluding optional direct connections:
+    #
+    # C: V * m
+    # H: h * (n-1) * m
+    # d: h
+    # U: V * h
+    # b: V
+
+    total = V * (1 + n * m + h) + h * (1 + k)
+
+    # Add direct connection parameters when enabled.
+    if not direct:
+        total -= V * k
+
+    return int(total)
+
