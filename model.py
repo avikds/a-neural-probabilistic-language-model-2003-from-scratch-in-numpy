@@ -1431,3 +1431,272 @@ def block_ranges(V, M):
 
     return ranges
 
+# Step 10 - parallel_output_layer
+def parallel_output_layer(a, U, b, target, M):
+    """
+    Compute the output-layer probabilities and gradients using
+    block-wise parameter parallelism.
+
+    The vocabulary output units are divided into M blocks using
+    block_ranges(). Each block independently calculates its logits,
+    while the blocks collectively calculate the global softmax.
+
+    The backward pass computes gradients of the log-probability
+    of the correct target word.
+
+    Args:
+        a (np.ndarray): Hidden-layer activation vector of shape (h,).
+        U (np.ndarray): Hidden-to-output weight matrix of shape (V, h).
+        b (np.ndarray): Output bias vector of shape (V,).
+        target (int): Vocabulary index of the correct next word.
+        M (int): Number of output blocks (processors).
+
+    Returns:
+        tuple:
+            p (np.ndarray): Softmax probability vector of shape (V,).
+            dL_da (np.ndarray): Gradient with respect to hidden
+                                activations, shape (h,).
+            dL_dU (np.ndarray): Gradient with respect to output
+                                weights, shape (V, h).
+            db (np.ndarray): Gradient with respect to output
+                             biases, shape (V,).
+
+        The gradients correspond to the log-probability objective:
+
+            L = log(p[target])
+
+        Therefore, the gradients have the sign used for
+        gradient ascent.
+    """
+
+    # ---------------------------------------------------------
+    # 1. Validate inputs and determine dimensions.
+    # ---------------------------------------------------------
+
+    a = np.asarray(a)
+    U = np.asarray(U)
+    b = np.asarray(b)
+
+    if a.ndim != 1:
+        raise ValueError("a must be a one-dimensional array.")
+
+    if U.ndim != 2:
+        raise ValueError("U must be a two-dimensional array.")
+
+    if b.ndim != 1:
+        raise ValueError("b must be a one-dimensional array.")
+
+    V, h = U.shape
+
+    if V <= 0:
+        raise ValueError("The vocabulary size must be greater than zero.")
+
+    if a.shape != (h,):
+        raise ValueError("a must have shape (h,).")
+
+    if b.shape != (V,):
+        raise ValueError("b must have shape (V,).")
+
+    # Validate the target word index.
+    if (
+        not isinstance(target, (int, np.integer))
+        or isinstance(target, (bool, np.bool_))
+    ):
+        raise TypeError("target must be an integer.")
+
+    if target < 0 or target >= V:
+        raise ValueError("target must be a valid vocabulary index.")
+
+    # Validate the number of blocks.
+    if (
+        not isinstance(M, (int, np.integer))
+        or isinstance(M, (bool, np.bool_))
+    ):
+        raise TypeError("M must be an integer.")
+
+    if M <= 0:
+        raise ValueError("M must be greater than zero.")
+
+    # Use a consistent floating-point calculation dtype.
+    dtype = np.result_type(
+        a.dtype,
+        U.dtype,
+        b.dtype,
+        np.float64
+    )
+
+    a = a.astype(dtype, copy=False)
+    U = U.astype(dtype, copy=False)
+    b = b.astype(dtype, copy=False)
+
+    if not (
+        np.all(np.isfinite(a))
+        and np.all(np.isfinite(U))
+        and np.all(np.isfinite(b))
+    ):
+        raise ValueError("Inputs must contain finite values.")
+
+    # ---------------------------------------------------------
+    # 2. Divide the output units among M blocks.
+    # ---------------------------------------------------------
+
+    # Use the block_ranges() function implemented in Step 9.
+    ranges = block_ranges(V, M)
+
+    # Store the logits and maximum of each block.
+    block_logits = []
+    block_maxima = []
+
+    # ---------------------------------------------------------
+    # 3. Forward pass: Calculate block-wise logits.
+    # ---------------------------------------------------------
+
+    for start, length in ranges:
+
+        end = start + length
+
+        # Each block accesses only its own output weights and biases.
+        U_block = U[start:end]
+        b_block = b[start:end]
+
+        # Calculate the block's output logits:
+        #
+        # y_j = b_j + U_j . a
+
+        logits = b_block + U_block @ a
+
+        block_logits.append(logits)
+
+        # Calculate the maximum logit of this block.
+        # Empty blocks contribute negative infinity.
+
+        if length > 0:
+            block_maxima.append(np.max(logits))
+        else:
+            block_maxima.append(-np.inf)
+
+    # ---------------------------------------------------------
+    # 4. Global maximum reduction.
+    # ---------------------------------------------------------
+
+    # Share the maximum across all blocks.
+    #
+    # Q = max_i(q_i)
+
+    Q = np.max(block_maxima)
+
+    # ---------------------------------------------------------
+    # 5. Calculate exponentials and block-wise sums.
+    # ---------------------------------------------------------
+
+    exp_blocks = []
+    block_sums = []
+
+    for logits in block_logits:
+
+        # Subtract the global maximum for numerical stability.
+        exp_logits = np.exp(logits - Q)
+
+        exp_blocks.append(exp_logits)
+
+        # Calculate the sum of exponentials in this block.
+        block_sums.append(np.sum(exp_logits))
+
+    # ---------------------------------------------------------
+    # 6. Global normalization sum.
+    # ---------------------------------------------------------
+
+    # Share the total sum across all blocks.
+    #
+    # S = sum_i(s_i)
+
+    S = np.sum(block_sums)
+
+    if not np.isfinite(S) or S <= 0:
+        raise FloatingPointError(
+            "The softmax normalization sum must be positive and finite."
+        )
+
+    # ---------------------------------------------------------
+    # 7. Normalize block-wise probabilities.
+    # ---------------------------------------------------------
+
+    p = np.empty(V, dtype=dtype)
+
+    for (start, length), exp_logits in zip(ranges, exp_blocks):
+
+        end = start + length
+
+        if length > 0:
+            p[start:end] = exp_logits / S
+
+    # At this point, p is the complete vocabulary probability
+    # distribution, assembled from all output blocks.
+
+    # ---------------------------------------------------------
+    # 8. Backward pass: Initialize gradient arrays.
+    # ---------------------------------------------------------
+
+    dL_da = np.zeros(h, dtype=dtype)
+    dL_dU = np.zeros((V, h), dtype=dtype)
+    db = np.zeros(V, dtype=dtype)
+
+    # ---------------------------------------------------------
+    # 9. Calculate gradients independently for each block.
+    # ---------------------------------------------------------
+
+    for start, length in ranges:
+
+        end = start + length
+
+        # Skip processors without assigned output units.
+        if length == 0:
+            continue
+
+        U_block = U[start:end]
+
+        p_block = p[start:end]
+
+        # Gradient of log-probability with respect to block logits:
+        #
+        # g_j = 1(j == target) - p_j
+
+        g = -p_block.copy()
+
+        # Add 1 to the correct target position if it belongs
+        # to the current block.
+        if start <= target < end:
+            g[target - start] += 1.0
+
+        # -----------------------------------------------------
+        # 9a. Output bias gradient.
+        # -----------------------------------------------------
+
+        # db_j = g_j
+
+        db[start:end] = g
+
+        # -----------------------------------------------------
+        # 9b. Output weight gradient.
+        # -----------------------------------------------------
+
+        # dL/dU_j = g_j * a
+
+        dL_dU[start:end] = g[:, None] * a[None, :]
+
+        # -----------------------------------------------------
+        # 9c. Hidden-layer gradient contribution.
+        # -----------------------------------------------------
+
+        # Each block contributes:
+        #
+        # dL/da = sum_j(g_j * U_j)
+
+        dL_da += g @ U_block
+
+    # ---------------------------------------------------------
+    # 10. Return probabilities and accumulated gradients.
+    # ---------------------------------------------------------
+
+    return p, dL_da, dL_dU, db
+
