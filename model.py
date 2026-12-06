@@ -80,3 +80,50 @@ def encode(tokens, vocab):
 
     return np.asarray(encoded_tokens, dtype=np.int64)
 
+# Step 2 - context_windows
+def context_windows(ids, n):
+    """
+    Convert a sequence of word IDs into context-target training examples.
+
+    Each example contains the previous n-1 words as its context and
+    the next word as its target. Context words are ordered from most
+    recent to oldest.
+
+    Args:
+        ids (np.ndarray): One-dimensional array of integer word IDs.
+        n (int): Context window size, including the target word.
+                 Must be at least 2.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray]:
+            X: int64 array of shape (N, n-1), containing context words.
+            Y: int64 array of shape (N,), containing target words.
+
+            N = max(0, len(ids) - n + 1).
+    """
+
+    # Validate the context window size.
+    if not isinstance(n, (int, np.integer)) or isinstance(n, (bool, np.bool_)):
+        raise TypeError("n must be an integer.")
+
+    if n < 2:
+        raise ValueError("n must be at least 2.")
+
+    # Convert input to a one-dimensional int64 array.
+    ids = np.asarray(ids, dtype=np.int64)
+
+    if ids.ndim != 1:
+        raise ValueError("ids must be a one-dimensional array.")
+
+    # Generate the target positions.
+    positions = np.arange(n - 1, len(ids))
+
+    # Extract the previous n-1 words, with the most recent word first.
+    offsets = np.arange(1, n)
+    X = ids[positions[:, None] - offsets[None, :]]
+
+    # Extract the corresponding target words.
+    Y = ids[positions]
+
+    return X.astype(np.int64), Y.astype(np.int64)
+

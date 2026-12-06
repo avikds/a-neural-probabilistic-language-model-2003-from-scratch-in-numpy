@@ -11,6 +11,7 @@ python scaffold.py
 ## Steps
 
 - [x] **1.** build_vocab
+- [x] **2.** context_windows
 
 ---
 
