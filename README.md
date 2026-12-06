@@ -22,6 +22,7 @@ python scaffold.py
 - [x] **10.** parallel_output_layer
 - [x] **11.** train_nplm
 - [x] **12.** fit_mix_weight
+- [x] **13.** nearest_words
 
 ---
 

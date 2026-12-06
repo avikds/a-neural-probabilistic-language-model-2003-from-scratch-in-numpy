@@ -2115,3 +2115,105 @@ def fit_mix_weight(p_net, p_tri, n_iter=20):
 
     return float(w)
 
+# Step 13 - nearest_words
+def nearest_words(C, vocab, word, k=5):
+    """
+    Find the k words whose learned feature vectors are closest
+    to the feature vector of the given word.
+
+    Similarity is measured using Euclidean distance.
+
+    Words are returned in ascending order of distance.
+    Ties are resolved using the lower vocabulary index.
+
+    Args:
+        C (np.ndarray): Trained word embedding matrix of shape (V, m).
+        vocab (list[str]): Vocabulary corresponding to the rows of C.
+        word (str): Word whose nearest neighbors are to be found.
+        k (int): Number of nearest neighboring words to return.
+
+    Returns:
+        list[str]: The k closest words, excluding the queried word.
+    """
+
+    # Validate the number of nearest neighbors.
+    if (
+        not isinstance(k, (int, np.integer))
+        or isinstance(k, (bool, np.bool_))
+    ):
+        raise TypeError("k must be an integer.")
+
+    if k < 0:
+        raise ValueError("k cannot be negative.")
+
+    # Convert the embedding matrix to a NumPy array.
+    C = np.asarray(C)
+
+    if C.ndim != 2:
+        raise ValueError("C must be a two-dimensional array.")
+
+    # Validate the vocabulary and embedding dimensions.
+    if len(vocab) != C.shape[0]:
+        raise ValueError("The vocabulary size must match the number of rows in C.")
+
+    if not np.issubdtype(C.dtype, np.number):
+        raise TypeError("C must contain numeric embedding values.")
+
+    if not np.all(np.isfinite(C)):
+        raise ValueError("C must contain finite values.")
+
+    # Find the vocabulary index of the requested word.
+    try:
+        word_idx = vocab.index(word)
+    except ValueError:
+        raise ValueError(f"Word '{word}' is not present in the vocabulary.")
+
+    # Return an empty list if no neighbors are requested.
+    if k == 0 or len(vocab) <= 1:
+        return []
+
+    # ---------------------------------------------------------
+    # 1. Retrieve the target word's feature vector.
+    # ---------------------------------------------------------
+
+    target_vector = C[word_idx]
+
+    # ---------------------------------------------------------
+    # 2. Calculate Euclidean distances from all word vectors.
+    # ---------------------------------------------------------
+
+    distances = np.linalg.norm(
+        C - target_vector,
+        axis=1
+    )
+
+    # ---------------------------------------------------------
+    # 3. Exclude the queried word itself.
+    # ---------------------------------------------------------
+
+    candidate_indices = np.delete(
+        np.arange(len(vocab)),
+        word_idx
+    )
+
+    candidate_distances = distances[candidate_indices]
+
+    # ---------------------------------------------------------
+    # 4. Sort by distance, breaking ties by vocabulary index.
+    # ---------------------------------------------------------
+
+    # The primary sorting key is Euclidean distance.
+    # The secondary sorting key is the vocabulary index.
+    sorted_order = np.lexsort(
+        (candidate_indices, candidate_distances)
+    )
+
+    # ---------------------------------------------------------
+    # 5. Select the k closest words.
+    # ---------------------------------------------------------
+
+    nearest_indices = candidate_indices[sorted_order[:k]]
+
+    # Return the corresponding vocabulary words.
+    return [vocab[idx] for idx in nearest_indices]
+
