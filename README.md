@@ -17,6 +17,7 @@ python scaffold.py
 - [x] **5.** init_nplm
 - [x] **6.** nplm_forward
 - [x] **7.** nplm_backward
+- [x] **8.** sgd_update
 
 ---
 

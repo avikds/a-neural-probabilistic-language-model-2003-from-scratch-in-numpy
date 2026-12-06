@@ -1181,3 +1181,128 @@ def nplm_backward(params, X, Y, probs, cache):
         for key in params
     }
 
+# Step 8 - sgd_update
+def learning_rate(t, eps0, r):
+    """
+    Calculate the learning rate using the decreasing schedule
+    specified in Bengio et al. (2003).
+
+    Learning rate:
+        eps = eps0 / (1 + r * t)
+
+    Args:
+        t (int): Number of parameter updates performed so far.
+        eps0 (float): Initial learning rate.
+        r (float): Learning-rate decay rate.
+
+    Returns:
+        float: Learning rate for the current update.
+    """
+
+    # Calculate the decreasing learning rate.
+    lr = eps0 / (1.0 + r * t)
+
+    return float(lr)
+
+
+def sgd_update(params, grads, X, lr, decay=0.0):
+    """
+    Update model parameters in place using Stochastic Gradient Descent
+    with optional L2 weight decay.
+
+    Update rules:
+
+        Biases (b, d):
+            theta = theta - lr * gradient
+
+        Weights (H, U, W):
+            theta = theta - lr * (gradient + decay * theta)
+
+        Embeddings (C):
+            Apply the weight-decay update only to the unique rows
+            corresponding to word IDs appearing in X.
+
+    Args:
+        params (dict): Dictionary containing the model parameters.
+        grads (dict): Gradient dictionary returned by nplm_backward().
+        X (np.ndarray): Context word IDs of shape (B, n-1).
+        lr (float): Current learning rate.
+        decay (float): Weight-decay coefficient.
+
+    Returns:
+        None: Model parameters are modified in place.
+    """
+
+    # Convert the context input to a NumPy array.
+    X = np.asarray(X)
+
+    if X.ndim != 2:
+        raise ValueError("X must have shape (B, n-1).")
+
+    if not np.issubdtype(X.dtype, np.integer):
+        raise TypeError("X must contain integer word IDs.")
+
+    if not np.isfinite(lr) or lr < 0:
+        raise ValueError("lr must be a finite, non-negative number.")
+
+    if not np.isfinite(decay) or decay < 0:
+        raise ValueError("decay must be a finite, non-negative number.")
+
+    # Validate the embedding matrix and context word IDs.
+    C = params["C"]
+
+    if C.ndim != 2:
+        raise ValueError("C must be a two-dimensional array.")
+
+    V = C.shape[0]
+
+    if np.any(X < 0) or np.any(X >= V):
+        raise ValueError("X contains word IDs outside the vocabulary.")
+
+    # ---------------------------------------------------------
+    # 1. Update biases without weight decay.
+    # ---------------------------------------------------------
+
+    # Output layer bias.
+    params["b"] -= lr * grads["b"]
+
+    # Hidden layer bias.
+    params["d"] -= lr * grads["d"]
+
+    # ---------------------------------------------------------
+    # 2. Update weights with weight decay.
+    # ---------------------------------------------------------
+
+    # Hidden-to-output weights, hidden-layer weights,
+    # and optional direct connection weights.
+
+    for key in ("H", "U", "W"):
+
+        if key in params:
+
+            params[key] -= lr * (
+                grads[key] + decay * params[key]
+            )
+
+    # ---------------------------------------------------------
+    # 3. Update only the embedding rows present in X.
+    # ---------------------------------------------------------
+
+    # Extract unique word IDs from all context positions.
+    # Each embedding row is updated exactly once per batch.
+
+    word_ids = np.unique(X)
+
+    if len(word_ids) > 0:
+
+        # Apply gradient descent and weight decay only
+        # to the selected embedding rows.
+
+        params["C"][word_ids] -= lr * (
+            grads["C"][word_ids]
+            + decay * params["C"][word_ids]
+        )
+
+    # Parameters are modified in place.
+    # No return statement is necessary.
+
