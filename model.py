@@ -269,3 +269,228 @@ def trigram_predictors(train_ids, ids, V):
 
     return P, freq
 
+# Step 4 - fit_interpolation
+def context_bins(freq, T):
+    """
+    Assign each context frequency to a logarithmic frequency bin.
+
+    The bin index is calculated as:
+
+        q = ceil(-ln((1 + freq) / T))
+
+    Negative bin indices are clipped to zero. A context that has
+    never been observed receives the largest bin.
+
+    Args:
+        freq (np.ndarray): Array of context frequencies.
+        T (int): Total number of training tokens.
+
+    Returns:
+        np.ndarray: Integer array of frequency-bin indices (int64).
+    """
+
+    if not isinstance(T, (int, np.integer)) or isinstance(T, (bool, np.bool_)):
+        raise TypeError("T must be an integer.")
+
+    if T <= 0:
+        raise ValueError("T must be greater than zero.")
+
+    freq = np.asarray(freq, dtype=np.int64)
+
+    if np.any(freq < 0):
+        raise ValueError("Context frequencies cannot be negative.")
+
+    # Calculate logarithmic frequency bins.
+    bins = np.ceil(-np.log((1.0 + freq) / T))
+
+    # Clip negative bin indices to zero.
+    bins = np.maximum(bins, 0)
+
+    return bins.astype(np.int64)
+
+
+def fit_interpolation(P, freq, T, n_iter=5):
+    """
+    Learn context-dependent interpolation weights using EM.
+
+    Each frequency bin has its own four-component weight vector,
+    corresponding to the uniform, unigram, bigram, and trigram
+    probability estimates.
+
+    The EM algorithm calculates responsibilities for each row
+    and updates the weights of each frequency bin using the mean
+    responsibilities of its assigned rows.
+
+    Args:
+        P (np.ndarray): Base probability estimates of shape (N, 4).
+        freq (np.ndarray): Training context frequencies of shape (N,).
+        T (int): Total number of training tokens.
+        n_iter (int): Number of EM iterations.
+
+    Returns:
+        np.ndarray: Learned interpolation weights of shape (B, 4),
+                    where B = ceil(ln(T)) + 1.
+    """
+
+    # Validate the number of EM iterations.
+    if not isinstance(n_iter, (int, np.integer)) or isinstance(n_iter, (bool, np.bool_)):
+        raise TypeError("n_iter must be an integer.")
+
+    if n_iter < 0:
+        raise ValueError("n_iter cannot be negative.")
+
+    # Convert inputs to the required data types.
+    P = np.asarray(P, dtype=np.float64)
+    freq = np.asarray(freq, dtype=np.int64)
+
+    if P.ndim != 2 or P.shape[1] != 4:
+        raise ValueError("P must have shape (N, 4).")
+
+    if freq.ndim != 1 or len(freq) != len(P):
+        raise ValueError("freq must be a 1-D array with the same number of rows as P.")
+
+    if not np.all(np.isfinite(P)) or np.any(P < 0):
+        raise ValueError("P must contain finite, non-negative probabilities.")
+
+    # Determine the number of frequency bins.
+    B = int(np.ceil(np.log(T))) + 1
+
+    # Assign each training context to its frequency bin.
+    q = context_bins(freq, T)
+
+    if np.any(q >= B):
+        raise ValueError("A frequency-bin index exceeds the available bins.")
+
+    # Initialize every bin with equal interpolation weights.
+    alpha = np.full((B, 4), 0.25, dtype=np.float64)
+
+    # ---------------------------------------------------------
+    # Expectation-Maximization algorithm
+    # ---------------------------------------------------------
+
+    for _ in range(n_iter):
+
+        # E-step: Calculate responsibilities for every row.
+        #
+        # r[t, i] = alpha[q[t], i] * P[t, i]
+        #          --------------------------------
+        #          sum_j(alpha[q[t], j] * P[t, j])
+
+        weighted_probs = alpha[q] * P
+
+        denominators = weighted_probs.sum(axis=1, keepdims=True)
+
+        # Every row must have a positive mixture probability.
+        if np.any(denominators <= 0):
+            raise ValueError(
+                "Every row of P must produce a positive mixture probability."
+            )
+
+        responsibilities = weighted_probs / denominators
+
+        # M-step: Update the weights of every frequency bin.
+        #
+        # Each bin receives the mean responsibilities of its rows.
+        # Bins without observations retain their previous weights.
+
+        updated_alpha = alpha.copy()
+
+        for b in range(B):
+
+            # Find the rows assigned to the current frequency bin.
+            mask = (q == b)
+
+            if np.any(mask):
+
+                # Average responsibilities across all rows in this bin.
+                updated_alpha[b] = responsibilities[mask].mean(axis=0)
+
+        # Apply all bin updates simultaneously.
+        alpha = updated_alpha
+
+    return alpha
+
+
+def interpolated_probs(P, freq, T, alpha):
+    """
+    Calculate the interpolated probability for every prediction row.
+
+    The probability for each row is a weighted combination of the
+    uniform, unigram, bigram, and trigram estimates.
+
+    Args:
+        P (np.ndarray): Base probability estimates of shape (N, 4).
+        freq (np.ndarray): Training context frequencies of shape (N,).
+        T (int): Total number of training tokens.
+        alpha (np.ndarray): Learned weights of shape (B, 4).
+
+    Returns:
+        np.ndarray: Interpolated probabilities of shape (N,).
+    """
+
+    P = np.asarray(P, dtype=np.float64)
+    alpha = np.asarray(alpha, dtype=np.float64)
+    freq = np.asarray(freq, dtype=np.int64)
+
+    if P.ndim != 2 or P.shape[1] != 4:
+        raise ValueError("P must have shape (N, 4).")
+
+    if freq.ndim != 1 or len(freq) != len(P):
+        raise ValueError("freq must be a 1-D array with the same number of rows as P.")
+
+    if alpha.ndim != 2 or alpha.shape[1] != 4:
+        raise ValueError("alpha must have shape (B, 4).")
+
+    # Determine the frequency bin for every prediction row.
+    q = context_bins(freq, T)
+
+    if np.any(q >= len(alpha)):
+        raise ValueError("A frequency-bin index exceeds the available alpha rows.")
+
+    # Select the appropriate interpolation weights for each row.
+    row_weights = alpha[q]
+
+    # Calculate the weighted sum of the four probability estimates.
+    probs = np.sum(row_weights * P, axis=1)
+
+    return probs.astype(np.float64)
+
+
+def perplexity(probs):
+    """
+    Calculate perplexity from a one-dimensional array of probabilities.
+
+    Perplexity is defined as:
+
+        exp(-mean(log(probs)))
+
+    A zero probability results in infinite perplexity.
+
+    Args:
+        probs (np.ndarray): One-dimensional array of target probabilities.
+
+    Returns:
+        float: Perplexity as a Python float.
+    """
+
+    probs = np.asarray(probs, dtype=np.float64)
+
+    if probs.ndim != 1:
+        raise ValueError("probs must be a one-dimensional array.")
+
+    if len(probs) == 0:
+        raise ValueError("probs cannot be empty.")
+
+    if not np.all(np.isfinite(probs)):
+        raise ValueError("probs must contain finite values.")
+
+    if np.any(probs < 0) or np.any(probs > 1):
+        raise ValueError("All probabilities must be between 0 and 1.")
+
+    # A zero probability gives an infinite negative log-likelihood.
+    if np.any(probs == 0):
+        return float("inf")
+
+    # Calculate perplexity.
+    return float(np.exp(-np.mean(np.log(probs))))
+
