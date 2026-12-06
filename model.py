@@ -1700,3 +1700,258 @@ def parallel_output_layer(a, U, b, target, M):
 
     return p, dL_da, dL_dU, db
 
+# Step 11 - train_nplm
+def train_nplm(
+    params,
+    X,
+    Y,
+    Xv,
+    Yv,
+    epochs,
+    batch=100,
+    eps0=1.0,
+    r=1e-4,
+    decay=1e-4,
+    seed=0
+):
+    """
+    Train a Neural Probabilistic Language Model using mini-batch SGD.
+
+    Training uses:
+        - Random shuffling of training examples each epoch.
+        - Mini-batch forward propagation and backpropagation.
+        - A decreasing learning-rate schedule.
+        - Weight decay for model weights and active embeddings.
+        - Validation perplexity for selecting the best model.
+
+    The original parameter dictionary is never modified. Training
+    operates on an independent copy of the supplied parameters.
+
+    Args:
+        params (dict): Initial model parameters.
+        X (np.ndarray): Training contexts of shape (N, n-1).
+        Y (np.ndarray): Training targets of shape (N,).
+        Xv (np.ndarray): Validation contexts of shape (Nv, n-1).
+        Yv (np.ndarray): Validation targets of shape (Nv,).
+        epochs (int): Number of training epochs.
+        batch (int): Number of examples per mini-batch.
+        eps0 (float): Initial learning rate.
+        r (float): Learning-rate decay coefficient.
+        decay (float): Weight-decay coefficient.
+        seed (int): Random seed for reproducible shuffling.
+
+    Returns:
+        tuple:
+            best (dict): Copy of model parameters from the epoch
+                         with the lowest validation perplexity.
+
+            history (list[float]): Validation perplexity after
+                                   every training epoch.
+    """
+
+    # ---------------------------------------------------------
+    # 1. Validate training configuration.
+    # ---------------------------------------------------------
+
+    if (
+        not isinstance(epochs, (int, np.integer))
+        or isinstance(epochs, (bool, np.bool_))
+    ):
+        raise TypeError("epochs must be an integer.")
+
+    if epochs <= 0:
+        raise ValueError("epochs must be greater than zero.")
+
+    if (
+        not isinstance(batch, (int, np.integer))
+        or isinstance(batch, (bool, np.bool_))
+    ):
+        raise TypeError("batch must be an integer.")
+
+    if batch <= 0:
+        raise ValueError("batch must be greater than zero.")
+
+    if not np.isfinite(eps0) or eps0 <= 0:
+        raise ValueError("eps0 must be a finite, positive number.")
+
+    if not np.isfinite(r) or r < 0:
+        raise ValueError("r must be finite and non-negative.")
+
+    if not np.isfinite(decay) or decay < 0:
+        raise ValueError("decay must be finite and non-negative.")
+
+    # ---------------------------------------------------------
+    # 2. Convert and validate datasets.
+    # ---------------------------------------------------------
+
+    X = np.asarray(X)
+    Y = np.asarray(Y)
+
+    Xv = np.asarray(Xv)
+    Yv = np.asarray(Yv)
+
+    if X.ndim != 2 or Xv.ndim != 2:
+        raise ValueError("X and Xv must be two-dimensional arrays.")
+
+    if Y.ndim != 1 or Yv.ndim != 1:
+        raise ValueError("Y and Yv must be one-dimensional arrays.")
+
+    if not np.issubdtype(X.dtype, np.integer):
+        raise TypeError("X must contain integer word IDs.")
+
+    if not np.issubdtype(Y.dtype, np.integer):
+        raise TypeError("Y must contain integer word IDs.")
+
+    if not np.issubdtype(Xv.dtype, np.integer):
+        raise TypeError("Xv must contain integer word IDs.")
+
+    if not np.issubdtype(Yv.dtype, np.integer):
+        raise TypeError("Yv must contain integer word IDs.")
+
+    if len(X) == 0:
+        raise ValueError("The training dataset cannot be empty.")
+
+    if len(Xv) == 0:
+        raise ValueError("The validation dataset cannot be empty.")
+
+    if len(X) != len(Y):
+        raise ValueError("X and Y must have the same number of examples.")
+
+    if len(Xv) != len(Yv):
+        raise ValueError("Xv and Yv must have the same number of examples.")
+
+    if X.shape[1] != Xv.shape[1]:
+        raise ValueError("Training and validation contexts must have the same width.")
+
+    # ---------------------------------------------------------
+    # 3. Create an independent copy of the parameters.
+    # ---------------------------------------------------------
+
+    # The original params dictionary must not be modified.
+    trained_params = {
+        key: np.array(value, copy=True)
+        for key, value in params.items()
+    }
+
+    # ---------------------------------------------------------
+    # 4. Initialize the random number generator.
+    # ---------------------------------------------------------
+
+    rng = np.random.default_rng(seed)
+
+    # Number of parameter updates performed so far.
+    # The learning-rate schedule starts with t = 0.
+    t = 0
+
+    # Store validation perplexity after every epoch.
+    history = []
+
+    # Best validation perplexity observed so far.
+    best_ppl = float("inf")
+
+    # Best-performing parameter checkpoint.
+    best = None
+
+    # ---------------------------------------------------------
+    # 5. Training loop.
+    # ---------------------------------------------------------
+
+    for epoch in range(epochs):
+
+        # Shuffle training examples at the beginning of each epoch.
+        permutation = rng.permutation(len(X))
+
+        # Process the shuffled examples in consecutive mini-batches.
+        for start in range(0, len(X), batch):
+
+            # Determine the current mini-batch.
+            indices = permutation[start:start + batch]
+
+            X_batch = X[indices]
+            Y_batch = Y[indices]
+
+            # -------------------------------------------------
+            # Forward propagation.
+            # -------------------------------------------------
+
+            probs, cache = nplm_forward(
+                trained_params,
+                X_batch
+            )
+
+            # -------------------------------------------------
+            # Backpropagation.
+            # -------------------------------------------------
+
+            grads = nplm_backward(
+                trained_params,
+                X_batch,
+                Y_batch,
+                probs,
+                cache
+            )
+
+            # -------------------------------------------------
+            # Calculate the learning rate.
+            # -------------------------------------------------
+
+            lr = learning_rate(
+                t,
+                eps0,
+                r
+            )
+
+            # -------------------------------------------------
+            # Update model parameters using SGD.
+            # -------------------------------------------------
+
+            sgd_update(
+                trained_params,
+                grads,
+                X_batch,
+                lr,
+                decay=decay
+            )
+
+            # Increment the update counter after each batch.
+            t += 1
+
+        # -----------------------------------------------------
+        # 6. Evaluate validation perplexity after the epoch.
+        # -----------------------------------------------------
+
+        val_probs = target_probs(
+            trained_params,
+            Xv,
+            Yv,
+            chunk=1000
+        )
+
+        val_ppl = perplexity(val_probs)
+
+        # Store validation perplexity for this epoch.
+        history.append(val_ppl)
+
+        # -----------------------------------------------------
+        # 7. Save the best-performing model checkpoint.
+        # -----------------------------------------------------
+
+        # Use strict '<' so that the first epoch is retained
+        # when multiple epochs have equal validation perplexity.
+
+        if best is None or val_ppl < best_ppl:
+
+            best_ppl = val_ppl
+
+            # Save an independent copy of every parameter.
+            best = {
+                key: value.copy()
+                for key, value in trained_params.items()
+            }
+
+    # ---------------------------------------------------------
+    # 8. Return the best model and validation history.
+    # ---------------------------------------------------------
+
+    return best, history
+

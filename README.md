@@ -20,6 +20,7 @@ python scaffold.py
 - [x] **8.** sgd_update
 - [x] **9.** output_cost_share
 - [x] **10.** parallel_output_layer
+- [x] **11.** train_nplm
 
 ---
 
