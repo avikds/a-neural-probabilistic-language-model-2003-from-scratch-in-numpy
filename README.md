@@ -15,6 +15,7 @@ python scaffold.py
 - [x] **3.** trigram_predictors
 - [x] **4.** fit_interpolation
 - [x] **5.** init_nplm
+- [x] **6.** nplm_forward
 
 ---
 

@@ -664,3 +664,247 @@ def count_params(V, n, m, h, direct):
 
     return int(total)
 
+# Step 6 - nplm_forward
+def nplm_forward(params, X):
+    """
+    Perform forward propagation through the Neural Probabilistic
+    Language Model.
+
+    Architecture:
+        1. Look up word embeddings from C.
+        2. Concatenate the context word embeddings.
+        3. Apply the hidden layer transformation followed by tanh.
+        4. Apply the hidden-to-output transformation.
+        5. Add optional direct connections.
+        6. Apply softmax to obtain next-word probabilities.
+
+    Args:
+        params (dict): Dictionary containing model parameters:
+            C: Embedding matrix of shape (V, m).
+            H: Hidden weights of shape (h, k).
+            d: Hidden biases of shape (h,).
+            U: Output weights of shape (V, h).
+            b: Output biases of shape (V,).
+            W: Optional direct connection weights of shape (V, k).
+
+        X (np.ndarray): Integer context IDs of shape (B, n-1).
+
+    Returns:
+        tuple:
+            probs (np.ndarray): Softmax probabilities of shape (B, V).
+
+            cache (dict): Intermediate values needed for
+                          backpropagation:
+                x: Concatenated context features of shape (B, k).
+                a: Hidden layer activations of shape (B, h).
+    """
+
+    # Retrieve model parameters.
+    C = np.asarray(params["C"])
+    H = np.asarray(params["H"])
+    d = np.asarray(params["d"])
+    U = np.asarray(params["U"])
+    b = np.asarray(params["b"])
+
+    # Validate the embedding matrix.
+    if C.ndim != 2:
+        raise ValueError("C must be a two-dimensional array.")
+
+    V, m = C.shape
+
+    # Validate the context input.
+    X = np.asarray(X)
+
+    if X.ndim != 2:
+        raise ValueError("X must have shape (B, n-1).")
+
+    if not np.issubdtype(X.dtype, np.integer):
+        raise TypeError("X must contain integer word IDs.")
+
+    # Number of context positions.
+    B, context_size = X.shape
+
+    if context_size < 1:
+        raise ValueError("Each context must contain at least one word.")
+
+    # Validate context word IDs.
+    if np.any(X < 0) or np.any(X >= V):
+        raise ValueError("X contains word IDs outside the vocabulary.")
+
+    # Convert context IDs to their corresponding embeddings.
+    #
+    # Shape before reshaping: (B, n-1, m)
+    # Shape after reshaping:  (B, k)
+    #
+    # k = (n-1) * m
+
+    x = C[X].reshape(B, context_size * m)
+
+    k = x.shape[1]
+
+    # Validate hidden and output layer dimensions.
+    if H.ndim != 2:
+        raise ValueError("H must be a two-dimensional array.")
+
+    h = H.shape[0]
+
+    if H.shape[1] != k:
+        raise ValueError("H has an incompatible input dimension.")
+
+    if d.shape != (h,):
+        raise ValueError("d must have shape (h,).")
+
+    if U.shape != (V, h):
+        raise ValueError("U must have shape (V, h).")
+
+    if b.shape != (V,):
+        raise ValueError("b must have shape (V,).")
+
+    # ---------------------------------------------------------
+    # 1. Hidden layer
+    # ---------------------------------------------------------
+
+    # Calculate hidden activations:
+    # a = tanh(x @ H.T + d)
+
+    a = np.tanh(x @ H.T + d)
+
+    # ---------------------------------------------------------
+    # 2. Output layer
+    # ---------------------------------------------------------
+
+    # Calculate output logits:
+    # logits = a @ U.T + b
+
+    logits = a @ U.T + b
+
+    # ---------------------------------------------------------
+    # 3. Optional direct connections
+    # ---------------------------------------------------------
+
+    # When W exists, add the direct feature-to-output connection:
+    # logits = logits + x @ W.T
+
+    if "W" in params:
+
+        W = np.asarray(params["W"])
+
+        if W.shape != (V, k):
+            raise ValueError("W must have shape (V, k).")
+
+        logits = logits + x @ W.T
+
+    # ---------------------------------------------------------
+    # 4. Softmax output layer
+    # ---------------------------------------------------------
+
+    # Subtract the maximum logit for numerical stability.
+    shifted_logits = logits - np.max(
+        logits,
+        axis=1,
+        keepdims=True
+    )
+
+    # Convert logits into positive exponential values.
+    exp_logits = np.exp(shifted_logits)
+
+    # Normalize to obtain probability distributions.
+    probs = exp_logits / np.sum(
+        exp_logits,
+        axis=1,
+        keepdims=True
+    )
+
+    # Store intermediate values required for backpropagation.
+    cache = {
+        "x": x,
+        "a": a
+    }
+
+    return probs, cache
+
+
+def target_probs(params, X, Y, chunk=1000):
+    """
+    Calculate the probability assigned to each correct next word.
+
+    The examples are processed in chunks rather than computing
+    the entire probability matrix at once. This helps reduce
+    memory consumption for large datasets and vocabularies.
+
+    Args:
+        params (dict): Neural language model parameters.
+        X (np.ndarray): Context IDs of shape (B, n-1).
+        Y (np.ndarray): True next-word IDs of shape (B,).
+        chunk (int): Number of examples processed per chunk.
+
+    Returns:
+        np.ndarray: One-dimensional array of shape (B,),
+                    containing the predicted probability of
+                    each corresponding target word.
+    """
+
+    # Validate the chunk size.
+    if not isinstance(chunk, (int, np.integer)) or isinstance(chunk, (bool, np.bool_)):
+        raise TypeError("chunk must be an integer.")
+
+    if chunk <= 0:
+        raise ValueError("chunk must be greater than zero.")
+
+    # Convert inputs into NumPy arrays.
+    X = np.asarray(X)
+    Y = np.asarray(Y)
+
+    # Validate input dimensions.
+    if X.ndim != 2:
+        raise ValueError("X must have shape (B, n-1).")
+
+    if Y.ndim != 1:
+        raise ValueError("Y must be a one-dimensional array.")
+
+    if not np.issubdtype(Y.dtype, np.integer):
+        raise TypeError("Y must contain integer target IDs.")
+
+    if len(X) != len(Y):
+        raise ValueError("X and Y must contain the same number of examples.")
+
+    # Obtain vocabulary size.
+    V = np.asarray(params["C"]).shape[0]
+
+    # Validate target word IDs.
+    if np.any(Y < 0) or np.any(Y >= V):
+        raise ValueError("Y contains word IDs outside the vocabulary.")
+
+    # Initialize the output probability array.
+    output_dtype = np.result_type(
+        np.asarray(params["C"]).dtype,
+        np.float32
+    )
+
+    probs = np.empty(len(Y), dtype=output_dtype)
+
+    # ---------------------------------------------------------
+    # Process examples in chunks.
+    # ---------------------------------------------------------
+
+    for start in range(0, len(Y), chunk):
+
+        end = min(start + chunk, len(Y))
+
+        # Select the current batch of contexts and targets.
+        X_batch = X[start:end]
+        Y_batch = Y[start:end]
+
+        # Perform forward propagation for this chunk.
+        batch_probs, _ = nplm_forward(params, X_batch)
+
+        # Extract the probability assigned to each true target.
+        row_indices = np.arange(end - start)
+
+        probs[start:end] = batch_probs[
+            row_indices,
+            Y_batch
+        ]
+
+    return probs
+
