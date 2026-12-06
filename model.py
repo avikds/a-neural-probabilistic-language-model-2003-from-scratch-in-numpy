@@ -1306,3 +1306,128 @@ def sgd_update(params, grads, X, lr, decay=0.0):
     # Parameters are modified in place.
     # No return statement is necessary.
 
+# Step 9 - output_cost_share
+def output_cost_share(V, n, m, h, direct=True):
+    """
+    Calculate the fraction of numerical operations performed
+    by the output layer for one training example.
+
+    Operation counts follow the conventions specified in
+    Bengio et al. (2003).
+
+    Output-layer operations:
+        With direct connections:
+            V * (1 + (n - 1) * m + h)
+
+        Without direct connections:
+            V * (1 + h)
+
+    Hidden-layer operations:
+        h * (1 + (n - 1) * m)
+
+    Word-feature operations:
+        (n - 1) * m
+
+    Args:
+        V (int): Vocabulary size.
+        n (int): Order of the language model.
+        m (int): Word embedding dimension.
+        h (int): Number of hidden units.
+        direct (bool): Whether direct connections are enabled.
+
+    Returns:
+        float: Fraction of total operations performed by the
+               output layer.
+    """
+
+    # Validate model dimensions.
+    if not all(
+        isinstance(value, (int, np.integer))
+        and not isinstance(value, (bool, np.bool_))
+        for value in (V, n, m, h)
+    ):
+        raise TypeError("V, n, m, and h must be integers.")
+
+    if V <= 0 or n < 2 or m <= 0 or h < 0:
+        raise ValueError(
+            "V and m must be positive, n must be at least 2, "
+            "and h cannot be negative."
+        )
+
+    # Width of the concatenated context features.
+    k = (n - 1) * m
+
+    # Calculate the output-layer operation count.
+    if direct:
+        output = V * (1 + k + h)
+    else:
+        output = V * (1 + h)
+
+    # Calculate the hidden-layer operation count.
+    hidden = h * (1 + k)
+
+    # Calculate the word-feature operation count.
+    features = k
+
+    # Total numerical operations.
+    total = output + hidden + features
+
+    # Fraction of operations performed by the output layer.
+    return float(output / total)
+
+
+def block_ranges(V, M):
+    """
+    Divide vocabulary output units into M approximately equal blocks.
+
+    Each processor receives a consecutive range of output units.
+
+    The starting index of processor i is:
+        start_i = i * ceil(V / M)
+
+    The block length is:
+        min(ceil(V / M), V - start_i)
+
+    Negative block lengths are replaced with zero, allowing
+    the number of processors to exceed the vocabulary size.
+
+    Args:
+        V (int): Vocabulary size.
+        M (int): Number of processors.
+
+    Returns:
+        list[tuple[int, int]]: A list of M (start, length) pairs.
+    """
+
+    # Validate input dimensions.
+    if not isinstance(V, (int, np.integer)) or isinstance(V, (bool, np.bool_)):
+        raise TypeError("V must be an integer.")
+
+    if not isinstance(M, (int, np.integer)) or isinstance(M, (bool, np.bool_)):
+        raise TypeError("M must be an integer.")
+
+    if V <= 0:
+        raise ValueError("V must be greater than zero.")
+
+    if M <= 0:
+        raise ValueError("M must be greater than zero.")
+
+    # Calculate the maximum number of output units per processor.
+    # Integer arithmetic avoids floating-point rounding errors.
+    block_size = (V + M - 1) // M
+
+    ranges = []
+
+    # Assign a consecutive block to each processor.
+    for i in range(M):
+
+        # Starting output-unit index for processor i.
+        start = i * block_size
+
+        # Calculate the number of output units assigned.
+        length = max(0, min(block_size, V - start))
+
+        ranges.append((int(start), int(length)))
+
+    return ranges
+

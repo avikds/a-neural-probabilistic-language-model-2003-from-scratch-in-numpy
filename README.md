@@ -18,6 +18,7 @@ python scaffold.py
 - [x] **6.** nplm_forward
 - [x] **7.** nplm_backward
 - [x] **8.** sgd_update
+- [x] **9.** output_cost_share
 
 ---
 
