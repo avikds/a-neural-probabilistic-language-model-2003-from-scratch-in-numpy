@@ -1955,3 +1955,163 @@ def train_nplm(
 
     return best, history
 
+# Step 12 - fit_mix_weight
+def mix_probs(p_net, p_tri, w=0.5):
+    """
+    Combine neural network and interpolated trigram probabilities.
+
+    The mixture probability is calculated as:
+
+        p_mix = w * p_net + (1 - w) * p_tri
+
+    Args:
+        p_net (np.ndarray): Probabilities assigned by the neural
+                            language model.
+        p_tri (np.ndarray): Probabilities assigned by the
+                            interpolated trigram model.
+        w (float): Weight assigned to the neural model.
+                   Must be between 0 and 1.
+
+    Returns:
+        np.ndarray: Mixture probabilities for every position.
+    """
+
+    # Convert inputs to NumPy arrays.
+    p_net = np.asarray(p_net, dtype=np.float64)
+    p_tri = np.asarray(p_tri, dtype=np.float64)
+
+    # Validate input dimensions.
+    if p_net.ndim != 1 or p_tri.ndim != 1:
+        raise ValueError("Both probability arrays must be one-dimensional.")
+
+    if p_net.shape != p_tri.shape:
+        raise ValueError("p_net and p_tri must have the same shape.")
+
+    # Validate mixture weight.
+    if not np.isfinite(w) or not 0.0 <= w <= 1.0:
+        raise ValueError("w must be a finite value between 0 and 1.")
+
+    # Validate probabilities.
+    if not np.all(np.isfinite(p_net)) or not np.all(np.isfinite(p_tri)):
+        raise ValueError("Probability arrays must contain finite values.")
+
+    if np.any(p_net < 0) or np.any(p_net > 1):
+        raise ValueError("p_net must contain valid probabilities.")
+
+    if np.any(p_tri < 0) or np.any(p_tri > 1):
+        raise ValueError("p_tri must contain valid probabilities.")
+
+    # Calculate the weighted mixture of both models.
+    probs = w * p_net + (1.0 - w) * p_tri
+
+    return probs
+
+
+def fit_mix_weight(p_net, p_tri, n_iter=20):
+    """
+    Fit the optimal neural-network mixture weight using EM.
+
+    The objective is to maximize the log-likelihood of the observed
+    next words under the mixture distribution:
+
+        p_mix = w * p_net + (1 - w) * p_tri
+
+    The EM algorithm starts with w = 0.5.
+
+    E-step:
+        r_t = (w * p_net[t]) /
+              (w * p_net[t] + (1-w) * p_tri[t])
+
+    M-step:
+        w = mean(r_t)
+
+    Args:
+        p_net (np.ndarray): Probabilities assigned by the neural
+                            language model to the true next words.
+        p_tri (np.ndarray): Probabilities assigned by the
+                            interpolated trigram model to the
+                            same true next words.
+        n_iter (int): Number of EM iterations. Default is 20.
+
+    Returns:
+        float: Learned mixture weight assigned to the neural model.
+    """
+
+    # Validate the number of EM iterations.
+    if (
+        not isinstance(n_iter, (int, np.integer))
+        or isinstance(n_iter, (bool, np.bool_))
+    ):
+        raise TypeError("n_iter must be an integer.")
+
+    if n_iter < 0:
+        raise ValueError("n_iter cannot be negative.")
+
+    # Convert inputs to NumPy arrays.
+    p_net = np.asarray(p_net, dtype=np.float64)
+    p_tri = np.asarray(p_tri, dtype=np.float64)
+
+    # Validate input dimensions.
+    if p_net.ndim != 1 or p_tri.ndim != 1:
+        raise ValueError("Both probability arrays must be one-dimensional.")
+
+    if p_net.shape != p_tri.shape:
+        raise ValueError("p_net and p_tri must have the same shape.")
+
+    if len(p_net) == 0:
+        raise ValueError("Probability arrays cannot be empty.")
+
+    # Validate probability values.
+    if not np.all(np.isfinite(p_net)) or not np.all(np.isfinite(p_tri)):
+        raise ValueError("Probability arrays must contain finite values.")
+
+    if np.any(p_net < 0) or np.any(p_net > 1):
+        raise ValueError("p_net must contain valid probabilities.")
+
+    if np.any(p_tri < 0) or np.any(p_tri > 1):
+        raise ValueError("p_tri must contain valid probabilities.")
+
+    # ---------------------------------------------------------
+    # 1. Initialize the mixture weight.
+    # ---------------------------------------------------------
+
+    # Start with equal contributions from both models.
+    w = 0.5
+
+    # ---------------------------------------------------------
+    # 2. Expectation-Maximization algorithm.
+    # ---------------------------------------------------------
+
+    for _ in range(n_iter):
+
+        # -----------------------------------------------------
+        # E-step: Calculate responsibilities.
+        # -----------------------------------------------------
+
+        # Probability contributed by the neural model.
+        numerator = w * p_net
+
+        # Total mixture probability.
+        denominator = (
+            w * p_net
+            + (1.0 - w) * p_tri
+        )
+
+        if np.any(denominator <= 0):
+            raise ValueError(
+                "The mixture assigns zero probability to at least "
+                "one observation."
+            )
+
+        # Responsibility of the neural model for each observation.
+        responsibilities = numerator / denominator
+
+        # -----------------------------------------------------
+        # M-step: Update the mixture weight.
+        # -----------------------------------------------------
+
+        # The new weight is the mean neural-model responsibility.
+        w = float(np.mean(responsibilities))
+
+    return float(w)
+
