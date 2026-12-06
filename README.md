@@ -16,6 +16,7 @@ python scaffold.py
 - [x] **4.** fit_interpolation
 - [x] **5.** init_nplm
 - [x] **6.** nplm_forward
+- [x] **7.** nplm_backward
 
 ---
 

@@ -908,3 +908,276 @@ def target_probs(params, X, Y, chunk=1000):
 
     return probs
 
+# Step 7 - nplm_backward
+def nplm_backward(params, X, Y, probs, cache):
+    """
+    Compute gradients of the batch-average negative log-likelihood
+    with respect to every parameter of the Neural Probabilistic
+    Language Model.
+
+    Backpropagation is implemented manually using the chain rule.
+
+    The gradients include:
+        - Output layer weights and biases (U, b).
+        - Optional direct connection weights (W).
+        - Hidden layer weights and biases (H, d).
+        - Word embedding matrix (C), using accumulated gradients
+          for repeated word IDs.
+
+    Args:
+        params (dict): Model parameter dictionary containing C, H,
+                       d, U, b, and optionally W.
+
+        X (np.ndarray): Context word IDs of shape (B, n-1).
+
+        Y (np.ndarray): True next-word IDs of shape (B,).
+
+        probs (np.ndarray): Softmax probabilities from nplm_forward(),
+                            of shape (B, V).
+
+        cache (dict): Forward-pass cache containing:
+                      x: Concatenated embeddings of shape (B, k).
+                      a: Hidden activations of shape (B, h).
+
+    Returns:
+        dict: Gradient dictionary with exactly the same keys and
+              shapes as params. Each gradient corresponds to the
+              batch-average negative log-likelihood.
+    """
+
+    # ---------------------------------------------------------
+    # 1. Retrieve model parameters and validate inputs.
+    # ---------------------------------------------------------
+
+    C = np.asarray(params["C"])
+    H = np.asarray(params["H"])
+    d = np.asarray(params["d"])
+    U = np.asarray(params["U"])
+    b = np.asarray(params["b"])
+
+    X = np.asarray(X)
+    Y = np.asarray(Y)
+    probs = np.asarray(probs)
+
+    if C.ndim != 2:
+        raise ValueError("C must be a two-dimensional array.")
+
+    V, m = C.shape
+
+    if X.ndim != 2:
+        raise ValueError("X must have shape (B, n-1).")
+
+    if not np.issubdtype(X.dtype, np.integer):
+        raise TypeError("X must contain integer word IDs.")
+
+    if Y.ndim != 1 or not np.issubdtype(Y.dtype, np.integer):
+        raise ValueError("Y must be a one-dimensional integer array.")
+
+    B, context_size = X.shape
+
+    if B == 0:
+        raise ValueError("The batch must contain at least one example.")
+
+    if context_size == 0:
+        raise ValueError("Each context must contain at least one word.")
+
+    if len(Y) != B:
+        raise ValueError("X and Y must contain the same number of examples.")
+
+    if np.any(X < 0) or np.any(X >= V):
+        raise ValueError("X contains word IDs outside the vocabulary.")
+
+    if np.any(Y < 0) or np.any(Y >= V):
+        raise ValueError("Y contains target IDs outside the vocabulary.")
+
+    # Use float64 (or higher precision when available) for
+    # intermediate gradient calculations.
+    compute_dtype = np.result_type(C.dtype, probs.dtype, np.float64)
+
+    probs = probs.astype(compute_dtype, copy=False)
+
+    if probs.shape != (B, V):
+        raise ValueError("probs must have shape (B, V).")
+
+    if not np.all(np.isfinite(probs)):
+        raise ValueError("probs must contain finite values.")
+
+    # Retrieve the cached forward-pass activations.
+    x = np.asarray(cache["x"], dtype=compute_dtype)
+    a = np.asarray(cache["a"], dtype=compute_dtype)
+
+    # Determine the dimensions.
+    k = context_size * m
+    h = H.shape[0]
+
+    if H.shape != (h, k):
+        raise ValueError("H has an incompatible shape.")
+
+    if d.shape != (h,):
+        raise ValueError("d must have shape (h,).")
+
+    if U.shape != (V, h):
+        raise ValueError("U must have shape (V, h).")
+
+    if b.shape != (V,):
+        raise ValueError("b must have shape (V,).")
+
+    if x.shape != (B, k):
+        raise ValueError("Cached x must have shape (B, k).")
+
+    if a.shape != (B, h):
+        raise ValueError("Cached a must have shape (B, h).")
+
+    # Convert parameters used in matrix operations.
+    H = H.astype(compute_dtype, copy=False)
+    U = U.astype(compute_dtype, copy=False)
+
+    # ---------------------------------------------------------
+    # 2. Gradient with respect to the output logits.
+    # ---------------------------------------------------------
+
+    # For softmax combined with negative log-likelihood:
+    #
+    # dE/dz = (probs - one_hot(Y)) / B
+    #
+    # Start with the predicted probability matrix.
+    delta = probs.copy()
+
+    # Subtract 1 from the probability assigned to each true target.
+    delta[np.arange(B), Y] -= 1.0
+
+    # Average gradients across the batch.
+    delta /= B
+
+    # ---------------------------------------------------------
+    # 3. Output-layer gradients.
+    # ---------------------------------------------------------
+
+    # Gradient of output biases:
+    # db = sum(delta, axis=0)
+
+    grad_b = np.sum(delta, axis=0)
+
+    # Gradient of hidden-to-output weights:
+    # dU = delta.T @ a
+
+    grad_U = delta.T @ a
+
+    gradients = {
+        "b": grad_b,
+        "U": grad_U
+    }
+
+    # ---------------------------------------------------------
+    # 4. Optional direct connection gradients.
+    # ---------------------------------------------------------
+
+    if "W" in params:
+
+        W = np.asarray(params["W"])
+
+        if W.shape != (V, k):
+            raise ValueError("W must have shape (V, k).")
+
+        W = W.astype(compute_dtype, copy=False)
+
+        # Gradient of direct connection weights:
+        # dW = delta.T @ x
+
+        grad_W = delta.T @ x
+
+        gradients["W"] = grad_W
+
+    # ---------------------------------------------------------
+    # 5. Backpropagate through the hidden layer.
+    # ---------------------------------------------------------
+
+    # Gradient arriving from the output layer:
+    #
+    # da = delta @ U
+
+    da = delta @ U
+
+    # Derivative of tanh:
+    #
+    # d/dz(tanh(z)) = 1 - tanh(z)^2
+    #
+    # Since a = tanh(z):
+    #
+    # dz = da * (1 - a^2)
+
+    dz = da * (1.0 - a ** 2)
+
+    # Gradient of hidden biases:
+    # dd = sum(dz, axis=0)
+
+    grad_d = np.sum(dz, axis=0)
+
+    # Gradient of hidden weights:
+    # dH = dz.T @ x
+
+    grad_H = dz.T @ x
+
+    gradients["d"] = grad_d
+    gradients["H"] = grad_H
+
+    # ---------------------------------------------------------
+    # 6. Backpropagate to the concatenated input features.
+    # ---------------------------------------------------------
+
+    # Gradient through the hidden layer:
+    #
+    # dx = dz @ H
+
+    dx = dz @ H
+
+    # If direct connections exist, their gradients also
+    # propagate directly to the input features:
+    #
+    # dx += delta @ W
+
+    if "W" in params:
+        dx += delta @ W
+
+    # ---------------------------------------------------------
+    # 7. Backpropagate to the embedding matrix C.
+    # ---------------------------------------------------------
+
+    # Reshape the feature gradients into individual context blocks.
+    #
+    # Original shape: (B, k)
+    # Reshaped shape: (B, n-1, m)
+
+    dx_blocks = dx.reshape(B, context_size, m)
+
+    # Initialize the embedding gradient matrix.
+    grad_C = np.zeros((V, m), dtype=compute_dtype)
+
+    # Accumulate gradients into the corresponding word embeddings.
+    #
+    # Each context position contributes to the embedding row
+    # belonging to its word ID.
+    #
+    # np.add.at() correctly handles repeated word IDs within
+    # a batch and repeated IDs within an individual context.
+
+    for position in range(context_size):
+
+        np.add.at(
+            grad_C,
+            X[:, position],
+            dx_blocks[:, position, :]
+        )
+
+    gradients["C"] = grad_C
+
+    # ---------------------------------------------------------
+    # 8. Return gradients with the same keys, shapes,
+    #    and data types as the original parameters.
+    # ---------------------------------------------------------
+
+    return {
+        key: np.asarray(gradients[key], dtype=np.asarray(params[key]).dtype)
+        for key in params
+    }
+
